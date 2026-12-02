@@ -1416,7 +1416,7 @@ async function finalizeRecording(rec, tl){
   if (!recChunks.length || recFailed || madeShort){
     const next = resolveMimeIdx(recTryIdx + 1);
     if (next >= 0){
-      toast('이 브라우저에서는 ' + mimeLabel(MIME_LIST[recTryIdx]) + ' 형식이 되지 않아 ' + mimeLabel(MIME_LIST[next]) + ' 형식으로 다시 만듭니다.');
+      toast('이 컴퓨터에서는 첫 번째 영상 형식이 되지 않아 다른 형식으로 다시 만듭니다.');
       setTimeout(() => { startRecording(next); }, 700);
       return;
     }
