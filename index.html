@@ -1244,25 +1244,35 @@ function startPlay(fromT){
 /* =========================================================
    8. 영상 만들기 (MediaRecorder)
    ========================================================= */
-let recording = false, recRaf = 0, recBus = null, recChunks = [], currentRec = null, forceWebm = false;
+let recording = false, recRaf = 0, recBus = null, recChunks = [], currentRec = null;
 let recStartedAt = 0, recWallStart = 0, recMime = '';
+let recFailed = false, recSecs = 0, recTryIdx = -1, mimeStart = -1;
 
+/* 만들 수 있는 영상 형식. 앞에 있는 것부터 차례로 시도합니다. */
+const MIME_LIST = [
+  'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+  'video/mp4;codecs=avc1.42E01E,opus',
+  'video/mp4;codecs=avc1',
+  'video/webm;codecs=vp9,opus',
+  'video/webm;codecs=vp8,opus',
+  'video/webm'
+];
+function mimeLabel(m){ return String(m).indexOf('webm') > -1 ? 'WebM' : 'MP4'; }
+function supportedIdxs(from){
+  const out = [];
+  for (let i = Math.max(0, from || 0); i < MIME_LIST.length; i++){
+    try { if (MediaRecorder.isTypeSupported(MIME_LIST[i])) out.push(i); } catch (e) {}
+  }
+  return out;
+}
+function resolveMimeIdx(from){
+  const s = supportedIdxs(from);
+  return s.length ? s[0] : -1;
+}
 function pickMime(){
   if (!window.MediaRecorder) return '';
-  const list = forceWebm ? [] : [
-    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
-    'video/mp4;codecs=avc1',
-    'video/mp4'
-  ];
-  const webm = [
-    'video/webm;codecs=vp9,opus',
-    'video/webm;codecs=vp8,opus',
-    'video/webm'
-  ];
-  for (const m of list.concat(webm)){
-    try { if (MediaRecorder.isTypeSupported(m)) return m; } catch (e) {}
-  }
-  return '';
+  const i = mimeStart >= 0 ? mimeStart : resolveMimeIdx(0);
+  return i >= 0 ? MIME_LIST[i] : '';
 }
 
 function setResult(html, ok){
@@ -1277,7 +1287,7 @@ function updateRecProgress(ratio){
   recPercent.textContent = pct + '%';
 }
 
-function startRecording(){
+function startRecording(startFrom){
   if (recording) return;
   if (!state.photos.length){ toast('먼저 ① 사진을 넣어 주세요.'); goStep(1); return; }
   if (!window.MediaRecorder || !bigCanvas.captureStream){
@@ -1299,8 +1309,18 @@ function startRecording(){
   syncCanvasSize();
   drawBig(0);
 
-  const mime = pickMime();
+  const tryIdx = (typeof startFrom === 'number')
+    ? resolveMimeIdx(startFrom)
+    : (mimeStart >= 0 ? mimeStart : resolveMimeIdx(0));
+  if (tryIdx < 0){
+    setResult('이 브라우저에서는 영상 저장 기능을 쓸 수 없습니다.<br>크롬(Chrome) 최신 버전에서 열어 주세요.', false);
+    return;
+  }
+  const mime = MIME_LIST[tryIdx];
   recMime = mime;
+  recTryIdx = tryIdx;
+  recFailed = false;
+  recSecs = 0;
   const videoStream = bigCanvas.captureStream(30);
   const audioTracks = streamDest.stream.getAudioTracks();
   const stream = new MediaStream(videoStream.getVideoTracks().concat(audioTracks));
@@ -1326,20 +1346,17 @@ function startRecording(){
 
   rec.ondataavailable = (ev) => { if (ev.data && ev.data.size) recChunks.push(ev.data); };
   rec.onerror = (ev) => {
+    recFailed = true;
     recording = false;
     cancelAnimationFrame(recRaf);
     if (recBus){ try { recBus.disconnect(); } catch (e) {} recBus = null; }
-    recordBtn.disabled = false;
-    playBtn.disabled = false;
-    recBox.classList.add('hidden');
-    if (!forceWebm && String(recMime).indexOf('mp4') === 0){
-      forceWebm = true;
-      setResult('이 브라우저에서 MP4 저장이 되지 않아 WebM 방식으로 바꿨습니다.<br>‘영상 파일 만들기’를 한 번 더 눌러 주세요.', false);
-    } else {
-      setResult('영상 만드는 중에 문제가 생겼습니다. 다시 한 번 눌러 주세요.', false);
-    }
+    const r = currentRec;
+    if (r && r.state !== 'inactive'){ try { r.stop(); } catch (e) {} }
   };
-  rec.onstop = () => finalizeRecording(rec, tl);
+  rec.onstop = () => {
+    recSecs = Math.max(0, a.currentTime - recStartedAt);
+    finalizeRecording(rec, tl);
+  };
 
   const t0 = a.currentTime + 0.25;
   recBus = newBus();
@@ -1389,14 +1406,25 @@ async function audioNoteFor(blob, isMp4){
 }
 
 async function finalizeRecording(rec, tl){
+  recording = false;
+  cancelAnimationFrame(recRaf);
   recordBtn.disabled = false;
   playBtn.disabled = false;
   const type = (rec && rec.mimeType) || recMime || 'video/webm';
-  if (!recChunks.length){
+  /* 이 형식으로 끝까지 만들지 못했으면, 남은 형식으로 자동으로 다시 시도합니다. */
+  const madeShort = recSecs > 0 && recSecs < tl.total * 0.6;
+  if (!recChunks.length || recFailed || madeShort){
+    const next = resolveMimeIdx(recTryIdx + 1);
+    if (next >= 0){
+      toast('이 브라우저에서는 ' + mimeLabel(MIME_LIST[recTryIdx]) + ' 형식이 되지 않아 ' + mimeLabel(MIME_LIST[next]) + ' 형식으로 다시 만듭니다.');
+      setTimeout(() => { startRecording(next); }, 700);
+      return;
+    }
     recBox.classList.add('hidden');
     setResult('영상 파일이 만들어지지 않았습니다. 다시 한 번 시도해 주세요.', false);
     return;
   }
+  mimeStart = recTryIdx;
   const blob = new Blob(recChunks, { type });
   const isMp4 = type.indexOf('mp4') > -1;
   const ext = isMp4 ? 'mp4' : 'webm';
